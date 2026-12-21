@@ -1,0 +1,429 @@
+if type(_G.__XmasGiftFarmStop) == "function" then
+    pcall(_G.__XmasGiftFarmStop)
+end
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local ProximityPromptService = game:GetService("ProximityPromptService")
+local CoreGui = game:GetService("CoreGui")
+local LocalPlayer = Players.LocalPlayer
+
+local running = true
+local cfg = {
+    AutoFarm = false,
+    InstantInteract = true
+}
+
+local CONTAINER_NAMES = {
+    ChristmasBossGifts = true,
+    ChristmasGifts = true
+}
+
+local conns = {}
+local origHold = setmetatable({}, {__mode = "k"})
+local skipUntil = setmetatable({}, {__mode = "k"})
+local lootedCount = 0
+local statusLbl
+
+local function track(c)
+    if c then
+        conns[#conns + 1] = c
+    end
+    return c
+end
+
+local function setStatus(text)
+    if statusLbl and statusLbl.Parent then
+        statusLbl.Text = text
+    end
+end
+
+local function getChar()
+    local char = LocalPlayer.Character
+    if not char then
+        return nil, nil, nil
+    end
+    return char, char:FindFirstChild("HumanoidRootPart"), char:FindFirstChildOfClass("Humanoid")
+end
+
+local function getGiftContainers()
+    local list = {}
+    for _, child in ipairs(workspace:GetChildren()) do
+        if CONTAINER_NAMES[child.Name] then
+            list[#list + 1] = child
+        end
+    end
+    if #list == 0 then
+        for _, desc in ipairs(workspace:GetDescendants()) do
+            if CONTAINER_NAMES[desc.Name] then
+                list[#list + 1] = desc
+            end
+        end
+    end
+    return list
+end
+
+local function isInGiftContainer(inst)
+    local p = inst and inst.Parent
+    while p and p ~= workspace do
+        if CONTAINER_NAMES[p.Name] then
+            return true
+        end
+        p = p.Parent
+    end
+    return false
+end
+
+local function patchPrompt(prompt)
+    if not prompt or not prompt:IsA("ProximityPrompt") then
+        return
+    end
+    if origHold[prompt] == nil then
+        origHold[prompt] = prompt.HoldDuration
+    end
+    if cfg.InstantInteract then
+        pcall(function()
+            prompt.HoldDuration = 0
+            prompt.RequiresLineOfSight = false
+        end)
+    end
+end
+
+local function restorePrompts()
+    for prompt, dur in pairs(origHold) do
+        if prompt and prompt.Parent then
+            pcall(function()
+                prompt.HoldDuration = dur
+            end)
+        end
+    end
+end
+
+local function patchAllGiftPrompts()
+    for _, container in ipairs(getGiftContainers()) do
+        for _, d in ipairs(container:GetDescendants()) do
+            if d:IsA("ProximityPrompt") then
+                patchPrompt(d)
+            end
+        end
+    end
+end
+
+local function getGiftPos(gift)
+    if not gift or not gift.Parent then
+        return nil
+    end
+    if gift:IsA("BasePart") then
+        return gift.Position
+    end
+    if gift:IsA("Model") then
+        local part = gift.PrimaryPart or gift:FindFirstChildWhichIsA("BasePart", true)
+        if part then
+            return part.Position
+        end
+        local ok, cf = pcall(function()
+            return gift:GetPivot()
+        end)
+        if ok and cf then
+            return cf.Position
+        end
+    end
+    return nil
+end
+
+local function getGiftPrompt(gift)
+    if not gift or not gift.Parent then
+        return nil
+    end
+    for _, d in ipairs(gift:GetDescendants()) do
+        if d:IsA("ProximityPrompt") then
+            return d
+        end
+    end
+    return nil
+end
+
+local function triggerPrompt(prompt)
+    if not prompt or not prompt.Parent then
+        return
+    end
+    patchPrompt(prompt)
+    if type(fireproximityprompt) == "function" then
+        pcall(fireproximityprompt, prompt)
+    else
+        pcall(function()
+            prompt:InputHoldBegin()
+            task.wait()
+            prompt:InputHoldEnd()
+        end)
+    end
+end
+
+local function collectGiftsList(hrpPos)
+    local containers = getGiftContainers()
+    if #containers == 0 then
+        return {}
+    end
+    local now = os.clock()
+    local list = {}
+    for _, container in ipairs(containers) do
+        local isBoss = container.Name == "ChristmasBossGifts"
+        for _, child in ipairs(container:GetChildren()) do
+            if (child:IsA("Model") or child:IsA("BasePart")) and now >= (skipUntil[child] or 0) then
+                local pos = getGiftPos(child)
+                local prompt = getGiftPrompt(child)
+                if pos and (not prompt or prompt.Enabled) then
+                    local isBlue = isBoss or (child.Name:lower():find("blue", 1, true) ~= nil)
+                    local dist = hrpPos and (pos - hrpPos).Magnitude or 0
+                    list[#list + 1] = {
+                        obj = child,
+                        pos = pos,
+                        prompt = prompt,
+                        isBlue = isBlue,
+                        dist = dist
+                    }
+                end
+            end
+        end
+    end
+    table.sort(list, function(a, b)
+        if a.isBlue ~= b.isBlue then
+            return a.isBlue
+        end
+        return a.dist < b.dist
+    end)
+    return list
+end
+
+track(ProximityPromptService.PromptShown:Connect(function(prompt)
+    if running and cfg.InstantInteract then
+        patchPrompt(prompt)
+    end
+end))
+
+track(ProximityPromptService.PromptButtonHoldBegan:Connect(function(prompt)
+    if running and cfg.InstantInteract then
+        patchPrompt(prompt)
+        if type(fireproximityprompt) == "function" then
+            pcall(fireproximityprompt, prompt)
+        end
+    end
+end))
+
+track(workspace.DescendantAdded:Connect(function(desc)
+    if not running or not cfg.InstantInteract then
+        return
+    end
+    if desc:IsA("ProximityPrompt") and isInGiftContainer(desc) then
+        patchPrompt(desc)
+    end
+end))
+
+task.spawn(function()
+    patchAllGiftPrompts()
+    while running do
+        if cfg.AutoFarm then
+            local _, hrp, hum = getChar()
+            if hrp and hum and hum.Health > 0 then
+                local gifts = collectGiftsList(hrp.Position)
+                if #gifts > 0 then
+                    local target = gifts[1]
+                    local gift = target.obj
+                    setStatus(string.format("Gifts: %d | Looted: %d", #gifts, lootedCount))
+                    local pos = getGiftPos(gift)
+                    if pos then
+                        hrp.CFrame = CFrame.new(pos + Vector3.new(0, 2.5, 0))
+                        hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+                        hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+                        task.wait(0.06)
+
+                        local deadline = os.clock() + 0.55
+                        local collected = false
+                        while running and cfg.AutoFarm and os.clock() < deadline do
+                            if not gift.Parent then
+                                collected = true
+                                break
+                            end
+                            local prompt = getGiftPrompt(gift)
+                            if prompt then
+                                if not prompt.Enabled then
+                                    collected = true
+                                    break
+                                end
+                                local curPos = getGiftPos(gift)
+                                if curPos and hrp.Parent then
+                                    if (hrp.Position - curPos).Magnitude > 6 then
+                                        hrp.CFrame = CFrame.new(curPos + Vector3.new(0, 2.5, 0))
+                                        hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+                                    end
+                                end
+                                triggerPrompt(prompt)
+                            end
+                            task.wait(0.06)
+                        end
+
+                        if collected or not gift.Parent then
+                            lootedCount = lootedCount + 1
+                            setStatus(string.format("Gifts: %d | Looted: %d", math.max(0, #gifts - 1), lootedCount))
+                        else
+                            skipUntil[gift] = os.clock() + 2
+                        end
+                    else
+                        skipUntil[gift] = os.clock() + 2
+                    end
+                else
+                    setStatus("Waiting gifts... | Looted: " .. tostring(lootedCount))
+                    task.wait(0.2)
+                end
+            else
+                setStatus("Waiting for character...")
+                task.wait(0.3)
+            end
+        else
+            task.wait(0.2)
+        end
+    end
+end)
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "XmasGiftFarmUI"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 99999
+pcall(function()
+    gui.Parent = CoreGui
+end)
+if not gui.Parent then
+    gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.new(0, 210, 0, 120)
+frame.Position = UDim2.new(0.5, -105, 0, 56)
+frame.BackgroundColor3 = Color3.fromRGB(20, 22, 30)
+frame.BackgroundTransparency = 0.08
+frame.Active = true
+frame.Parent = gui
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
+local stroke = Instance.new("UIStroke", frame)
+stroke.Color = Color3.fromRGB(220, 65, 85)
+stroke.Thickness = 1.5
+
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 28)
+header.BackgroundColor3 = Color3.fromRGB(32, 24, 34)
+header.Parent = frame
+Instance.new("UICorner", header).CornerRadius = UDim.new(0, 10)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -34, 1, 0)
+title.Position = UDim2.new(0, 10, 0, 0)
+title.BackgroundTransparency = 1
+title.Text = "Xmas Gift Farm"
+title.TextColor3 = Color3.fromRGB(255, 240, 245)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 13
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = header
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 24, 0, 22)
+closeBtn.Position = UDim2.new(1, -28, 0, 3)
+closeBtn.BackgroundColor3 = Color3.fromRGB(190, 55, 55)
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 12
+closeBtn.Parent = header
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
+
+local function makeToggle(label, key, yPos)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, -16, 0, 28)
+    btn.Position = UDim2.new(0, 8, 0, yPos)
+    btn.TextColor3 = Color3.fromRGB(240, 245, 255)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 12
+    btn.Parent = frame
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 7)
+
+    local function sync()
+        btn.Text = label .. (cfg[key] and ": ON" or ": OFF")
+        btn.BackgroundColor3 = cfg[key] and Color3.fromRGB(45, 155, 90) or Color3.fromRGB(45, 48, 62)
+    end
+    sync()
+
+    btn.MouseButton1Click:Connect(function()
+        cfg[key] = not cfg[key]
+        sync()
+        if key == "InstantInteract" then
+            if cfg[key] then
+                patchAllGiftPrompts()
+            else
+                restorePrompts()
+            end
+        elseif key == "AutoFarm" and not cfg[key] then
+            setStatus("Idle | Looted: " .. tostring(lootedCount))
+        end
+    end)
+    return btn
+end
+
+makeToggle("Auto Farm Gift", "AutoFarm", 34)
+makeToggle("Instant Interact", "InstantInteract", 67)
+
+statusLbl = Instance.new("TextLabel")
+statusLbl.Size = UDim2.new(1, -16, 0, 18)
+statusLbl.Position = UDim2.new(0, 8, 0, 99)
+statusLbl.BackgroundTransparency = 1
+statusLbl.Text = "Idle | Looted: 0"
+statusLbl.TextColor3 = Color3.fromRGB(190, 205, 235)
+statusLbl.Font = Enum.Font.Gotham
+statusLbl.TextSize = 11
+statusLbl.TextXAlignment = Enum.TextXAlignment.Left
+statusLbl.Parent = frame
+
+local dragging, dragInput, dragStart, startPos
+track(header.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragInput = input
+        dragStart = input.Position
+        startPos = frame.Position
+    end
+end))
+track(UserInputService.InputChanged:Connect(function(input)
+    if not dragging then
+        return
+    end
+    if (input == dragInput and input.UserInputType == Enum.UserInputType.Touch) or (dragInput and dragInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement) then
+        local delta = input.Position - dragStart
+        frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+    end
+end))
+track(UserInputService.InputEnded:Connect(function(input)
+    if dragging and (input == dragInput or (dragInput and dragInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseButton1)) then
+        dragging = false
+        dragInput = nil
+    end
+end))
+
+local function stopAll()
+    running = false
+    cfg.AutoFarm = false
+    cfg.InstantInteract = false
+    restorePrompts()
+    for i = #conns, 1, -1 do
+        pcall(function()
+            conns[i]:Disconnect()
+        end)
+        conns[i] = nil
+    end
+    if gui and gui.Parent then
+        pcall(function()
+            gui:Destroy()
+        end)
+    end
+end
+
+closeBtn.MouseButton1Click:Connect(stopAll)
+_G.__XmasGiftFarmStop = stopAll
