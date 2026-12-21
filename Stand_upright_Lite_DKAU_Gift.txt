@@ -1,0 +1,2089 @@
+if type(_G.__SURLiteStop) == "function" then
+    pcall(_G.__SURLiteStop)
+end
+
+if game.PlaceId ~= 8540168650 and game.GameId ~= 3258251641 then
+    pcall(function()
+        game:GetService("StarterGui"):SetCore("SendNotification", {
+            Title = "SUR Lite",
+            Text = "This script only works in Stand Upright: Rebooted.",
+            Duration = 6
+        })
+    end)
+    return
+end
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
+local ProximityPromptService = game:GetService("ProximityPromptService")
+local HttpService = game:GetService("HttpService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then
+    local deadline = os.clock() + 10
+    repeat
+        task.wait(0.1)
+        LocalPlayer = Players.LocalPlayer
+    until LocalPlayer or os.clock() >= deadline
+    if not LocalPlayer then
+        return
+    end
+end
+
+local isRunning = true
+local connections = {}
+
+local function track(conn, key)
+    if not conn then
+        return nil
+    end
+    if key then
+        if connections[key] then
+            pcall(function()
+                connections[key]:Disconnect()
+            end)
+        end
+        connections[key] = conn
+    else
+        connections[#connections + 1] = conn
+    end
+    return conn
+end
+
+pcall(function()
+    local virtualUser = game:GetService("VirtualUser")
+    track(LocalPlayer.Idled:Connect(function()
+        pcall(function()
+            virtualUser:CaptureController()
+            virtualUser:ClickButton2(Vector2.new())
+        end)
+    end))
+end)
+
+local Config = {
+    AutoBoss = false,
+    BossTargets = {},
+    HoverY = 150,
+    AutoGift = false,
+    InstantInteract = true
+}
+
+local CONFIG_FILE = "SUR_Lite_Config.json"
+
+local function saveConfig()
+    if type(writefile) ~= "function" then
+        return
+    end
+    pcall(function()
+        writefile(CONFIG_FILE, HttpService:JSONEncode({
+            BossTargets = Config.BossTargets,
+            HoverY = Config.HoverY,
+            InstantInteract = Config.InstantInteract
+        }))
+    end)
+end
+
+local function loadConfig()
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then
+        return
+    end
+    local ok, exists = pcall(isfile, CONFIG_FILE)
+    if not ok or not exists then
+        return
+    end
+    local rok, raw = pcall(readfile, CONFIG_FILE)
+    if not rok or type(raw) ~= "string" then
+        return
+    end
+    local dok, data = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if not dok or type(data) ~= "table" then
+        return
+    end
+    if type(data.BossTargets) == "table" then
+        for k, v in pairs(data.BossTargets) do
+            if type(k) == "string" and v == true then
+                Config.BossTargets[k] = true
+            end
+        end
+    end
+    if type(data.HoverY) == "number" or type(data.HoverY) == "string" then
+        local y = tonumber(data.HoverY)
+        if y and y == y and y ~= math.huge and y ~= -math.huge then
+            Config.HoverY = math.max(-500, math.min(10000, y))
+        end
+    end
+    if type(data.InstantInteract) == "boolean" then
+        Config.InstantInteract = data.InstantInteract
+    end
+end
+loadConfig()
+
+local function getCharacter()
+    return LocalPlayer.Character
+end
+
+local function getRootPart()
+    local char = getCharacter()
+    return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function getStandId()
+    local dataFolder = LocalPlayer:FindFirstChild("Data")
+    local standVal = dataFolder and dataFolder:FindFirstChild("Stand")
+    return standVal and tostring(standVal.Value) or ""
+end
+
+local function getPlayerLevel()
+    local dataFolder = LocalPlayer:FindFirstChild("Data")
+    local lvlVal = dataFolder and dataFolder:FindFirstChild("Level")
+    return tonumber(lvlVal and lvlVal.Value) or 0
+end
+
+local function normalize(value)
+    return (tostring(value or ""):lower():gsub("[^%w]", ""))
+end
+
+local function isValidWorldPosition(pos)
+    if typeof(pos) ~= "Vector3" then
+        return false
+    end
+    return pos.X == pos.X and pos.Y == pos.Y and pos.Z == pos.Z
+        and math.abs(pos.X) < 50000 and math.abs(pos.Z) < 50000
+        and pos.Y > -200 and pos.Y < 5000
+end
+
+local function isValidCFrame(cf)
+    if typeof(cf) ~= "CFrame" then
+        return false
+    end
+    return isValidWorldPosition(cf.Position)
+end
+
+local tsState = {
+    active = false,
+    startedAt = 0,
+    endedAt = 0
+}
+
+local function isCharacterFrozen(character)
+    character = character or getCharacter()
+    if not character or not character.Parent then
+        return false
+    end
+    local now = os.clock()
+    if tsState.active and (now - tsState.startedAt) > 15 then
+        tsState.active = false
+        tsState.endedAt = now
+    end
+    local stoppedVal = character:FindFirstChild("InStoppedTime", true)
+    if stoppedVal and stoppedVal:IsA("BoolValue") and stoppedVal.Value == true then
+        return true
+    end
+    if tsState.active then
+        return true
+    end
+    if tsState.endedAt > 0 and (now - tsState.endedAt) < 0.3 then
+        return true
+    end
+    for _, partName in ipairs({"HumanoidRootPart", "Head", "Torso", "UpperTorso", "LowerTorso", "CollisionPart"}) do
+        local part = character:FindFirstChild(partName)
+        if part and part:IsA("BasePart") and part.Anchored then
+            return true
+        end
+    end
+    return false
+end
+
+local function isStandSummoned(character)
+    if not character then
+        return false
+    end
+    local attr = character:GetAttribute("Summoned")
+    if type(attr) == "boolean" then
+        return attr
+    end
+    local standModel = character:FindFirstChild("Stand")
+    if not standModel then
+        return false
+    end
+    local partCount = 0
+    for _, d in ipairs(standModel:GetDescendants()) do
+        if d:IsA("BasePart") and d.Name ~= "HumanoidRootPart" then
+            partCount = partCount + 1
+            if d.Transparency < 0.95 then
+                return true
+            end
+        end
+    end
+    return partCount == 0
+end
+
+local lastSummonAt = -math.huge
+local lastSummonChar = nil
+local unequippedSince = nil
+
+local function ensureStandSummoned()
+    local character = getCharacter()
+    local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
+    if not isRunning or not character or not humanoid or humanoid.Health <= 0 then
+        return false
+    end
+    if isCharacterFrozen(character) then
+        return false
+    end
+    if character ~= lastSummonChar then
+        lastSummonChar = character
+        lastSummonAt = -math.huge
+        unequippedSince = nil
+    end
+    local moveCd = character:FindFirstChild("MoveCD")
+    if moveCd and moveCd:IsA("BoolValue") and moveCd.Value then
+        unequippedSince = nil
+        return false
+    end
+    if isStandSummoned(character) then
+        unequippedSince = nil
+        return false
+    end
+    if character:FindFirstChild("Stand") then
+        unequippedSince = unequippedSince or os.clock()
+        if os.clock() - unequippedSince < 0.75 then
+            return false
+        end
+    else
+        unequippedSince = nil
+    end
+    if os.clock() - lastSummonAt < 3 then
+        return false
+    end
+    local standEvents = character:FindFirstChild("StandEvents")
+    local summonRemote = standEvents and standEvents:FindFirstChild("Summon")
+    if summonRemote and summonRemote:IsA("RemoteEvent") then
+        lastSummonAt = os.clock()
+        return pcall(function()
+            summonRemote:FireServer()
+        end)
+    end
+    return false
+end
+
+local cooldowns = {}
+local aimHumanoid = nil
+local aimAutoRotate = true
+
+local function restoreAutoRotate()
+    if aimHumanoid then
+        pcall(function()
+            if aimHumanoid.Parent then
+                aimHumanoid.AutoRotate = aimAutoRotate
+            end
+        end)
+        aimHumanoid = nil
+    end
+end
+
+local IGNORED_STAND_EVENTS = {
+    Punch = true,
+    Summon = true,
+    Block = true,
+    Jump = true,
+    Flight = true,
+    Quote = true,
+    Pose = true,
+    M1 = true,
+    Comms = true,
+    Input = true,
+    InitiateMove = true,
+    Mouse = true,
+    UpdateMouse = true,
+    ToggleEvent = true
+}
+
+local dkau = {
+    readyAt = {gt = 0, h = 0, t = 0},
+    localLock = {gt = 0, h = 0, t = 0},
+    extraTCooldownNames = {scalpelrain = true},
+    lastExtraTAt = 0,
+    lastExtraTReleaseAt = 0,
+    tHold = nil,
+    tHoldDuration = 1.0,
+    castHoldUntil = 0,
+    castMinHoldUntil = 0,
+    arrivedAt = 0,
+    hovering = false,
+    downMode = nil,
+    targetModel = nil,
+    targetReadyAt = 0,
+    lastCastId = nil,
+    bleed = nil
+}
+
+local IGNORED_EXTRA_T_CD = {
+    endlag = true,
+    overdrive = true,
+    sunlightyellowoverdrive = true,
+    zoompunch = true,
+    scarletoverdrive = true,
+    hamon = true,
+    hamoncharge = true,
+    charge = true,
+    block = true,
+    dash = true,
+    dodge = true,
+    barrage = true,
+    heavypunch = true,
+    strongpunch = true,
+    bloodsplatter = true,
+    groundslam = true,
+    nerveseveringpin = true,
+    nervepin = true
+}
+
+local IGNORED_EXTRA_T_REMOTES = {
+    nervepin = true,
+    groundslam = true,
+    barrage = true,
+    heavypunch = true,
+    strongpunch = true,
+    dash = true,
+    dodge = true,
+    timeskip = true,
+    teleport = true,
+    epitaph = true,
+    counter = true,
+    timeerase = true,
+    erase = true,
+    skip = true,
+    overdrive = true
+}
+
+function dkau.active()
+    return isRunning and Config.AutoBoss == true and getStandId() == "Doppio"
+end
+
+function dkau.hoverY()
+    local y = tonumber(Config.HoverY)
+    if not y or y ~= y or y == math.huge or y == -math.huge then
+        return 150
+    end
+    return math.max(-500, math.min(10000, y))
+end
+
+function dkau.releaseTHold(now)
+    local hold = dkau.tHold
+    if not hold then
+        return
+    end
+    dkau.tHold = nil
+    dkau.lastExtraTReleaseAt = now or os.clock()
+    if hold.remote and hold.remote.Parent then
+        pcall(function()
+            hold.remote:FireServer(false)
+        end)
+    end
+end
+
+function dkau.reset()
+    dkau.releaseTHold(os.clock())
+    dkau.targetModel = nil
+    dkau.targetReadyAt = 0
+    dkau.castHoldUntil = 0
+    dkau.castMinHoldUntil = 0
+    dkau.arrivedAt = 0
+    dkau.hovering = false
+    dkau.downMode = nil
+    dkau.lastCastId = nil
+    dkau.bleed = nil
+    restoreAutoRotate()
+end
+
+function dkau.startBleed(targetModel, skillId, now)
+    dkau.bleed = {
+        target = targetModel,
+        skill = skillId,
+        at = now,
+        ticks = 0,
+        maxTicks = 5,
+        lastTickAt = nil,
+        impactSeen = false,
+        ack = false,
+        doneAt = nil
+    }
+end
+
+function dkau.onVfxHit(hitTarget, damage, damageType, now)
+    local b = dkau.bleed
+    if not b or not hitTarget or hitTarget ~= b.target then
+        return
+    end
+    if type(damage) ~= "number" or damage <= 0 then
+        return
+    end
+    if damageType == "Bleed" then
+        b.ticks = math.min(b.maxTicks, (b.ticks or 0) + 1)
+        b.lastTickAt = now
+        if b.ticks >= b.maxTicks and not b.doneAt then
+            b.doneAt = now + 0.12
+        end
+    else
+        b.impactSeen = true
+    end
+end
+
+function dkau.isBleedWaiting(targetModel, now)
+    local b = dkau.bleed
+    if not b then
+        return false
+    end
+    if not targetModel or b.target ~= targetModel or not b.target.Parent then
+        dkau.bleed = nil
+        return false
+    end
+    if dkau.tHold and b.skill == "t" then
+        return true
+    end
+    if b.doneAt then
+        if now >= b.doneAt then
+            dkau.bleed = nil
+            return false
+        end
+        return true
+    end
+    if (b.ticks or 0) == 0 then
+        local refAt = b.skill == "t" and math.max(b.at, dkau.lastExtraTReleaseAt or 0) or b.at
+        local missTimeout = (b.ack or b.impactSeen) and 2.5 or 1.4
+        if now - refAt >= missTimeout then
+            dkau.bleed = nil
+            return false
+        end
+        return true
+    end
+    if now - (b.lastTickAt or b.at) >= 2.2 or now - b.at >= 8.5 then
+        dkau.bleed = nil
+        return false
+    end
+    return true
+end
+
+function dkau.bleedStatus()
+    local now = os.clock()
+    if dkau.targetReadyAt and now < dkau.targetReadyAt then
+        return string.format("Delay %.1fs (Y+%g)", math.max(0, dkau.targetReadyAt - now), dkau.hoverY())
+    end
+    if dkau.tHold then
+        return string.format("Scalpel Rain %.1fs", math.max(0, dkau.tHold.endAt - now))
+    end
+    local b = dkau.bleed
+    if not b then
+        return nil
+    end
+    local label = b.skill == "gt" and "G+T" or b.skill == "t" and "Scalpel Rain" or "H"
+    return string.format("Bleed %d/%d (%s)", b.ticks or 0, b.maxTicks or 5, label)
+end
+
+function dkau.isExtraTCooldown(key)
+    if key == "scalpelrain" or key:find("scalpel", 1, true) ~= nil or key:find("rain", 1, true) ~= nil then
+        return true
+    end
+    return dkau.extraTCooldownNames[key] == true
+end
+
+function dkau.onCooldown(moveName, cooldown)
+    if type(moveName) ~= "string" then
+        return
+    end
+    local now = os.clock()
+    local key = normalize(moveName)
+    if cooldown == "ClearAll" then
+        dkau.readyAt.gt, dkau.readyAt.h, dkau.readyAt.t = 0, 0, 0
+    elseif cooldown == "Clear" then
+        if key == "bloodsplatter" or key == "groundslam" then
+            dkau.readyAt.h = 0
+        elseif key == "nerveseveringpin" or key == "nervepin" then
+            dkau.readyAt.gt = 0
+        elseif dkau.isExtraTCooldown(key) then
+            dkau.readyAt.t = 0
+        end
+    elseif type(cooldown) == "number" and cooldown > 0 and cooldown < math.huge then
+        local expires = now + cooldown
+        if key == "bloodsplatter" or key == "groundslam" then
+            dkau.readyAt.h = expires
+            if dkau.bleed and dkau.bleed.skill == "h" then
+                dkau.bleed.ack = true
+            end
+        elseif key == "nerveseveringpin" or key == "nervepin" then
+            dkau.readyAt.gt = expires
+            if dkau.bleed and dkau.bleed.skill == "gt" then
+                dkau.bleed.ack = true
+            end
+        elseif dkau.isExtraTCooldown(key) then
+            dkau.extraTCooldownNames[key] = true
+            dkau.readyAt.t = expires
+            if dkau.bleed and dkau.bleed.skill == "t" then
+                dkau.bleed.ack = true
+            end
+        elseif
+            not IGNORED_EXTRA_T_CD[key]
+            and not key:find("overdrive", 1, true)
+            and (now - math.max(dkau.lastExtraTAt or 0, dkau.lastExtraTReleaseAt or 0)) <= 1.5
+        then
+            dkau.extraTCooldownNames[key] = true
+            dkau.readyAt.t = expires
+            if dkau.bleed and dkau.bleed.skill == "t" then
+                dkau.bleed.ack = true
+            end
+        end
+    end
+end
+
+function dkau.aimMouse(standEvents, targetPos)
+    if not standEvents or not targetPos then
+        return
+    end
+    for _, remoteName in ipairs({"UpdateMouse", "Mouse"}) do
+        local mouseRemote = standEvents:FindFirstChild(remoteName)
+        if mouseRemote and mouseRemote:IsA("RemoteEvent") then
+            pcall(function()
+                mouseRemote:FireServer(targetPos)
+            end)
+        end
+    end
+end
+
+function dkau.findExtraTMove(character)
+    character = character or getCharacter()
+    local standEvents = character and character:FindFirstChild("StandEvents")
+    if standEvents and not standEvents:IsA("RemoteEvent") then
+        local secondaryMatch = nil
+        for _, remote in ipairs(standEvents:GetChildren()) do
+            if remote:IsA("RemoteEvent") and not IGNORED_STAND_EVENTS[remote.Name] then
+                local norm = normalize(remote.Name)
+                if not IGNORED_EXTRA_T_REMOTES[norm] then
+                    if norm:find("scalpel", 1, true) ~= nil or norm:find("rain", 1, true) ~= nil then
+                        return {name = remote.Name, remote = remote}
+                    end
+                    if
+                        not secondaryMatch
+                        and (
+                            norm:find("knife", 1, true) ~= nil
+                            or norm:find("knives", 1, true) ~= nil
+                            or norm:find("razor", 1, true) ~= nil
+                            or norm:find("blade", 1, true) ~= nil
+                            or norm:find("needle", 1, true) ~= nil
+                            or norm:find("throw", 1, true) ~= nil
+                            or norm:find("pin", 1, true) ~= nil
+                        )
+                    then
+                        secondaryMatch = {name = remote.Name, remote = remote}
+                    end
+                end
+            end
+        end
+        if secondaryMatch then
+            return secondaryMatch
+        end
+    end
+    return nil
+end
+
+function dkau.nextReady(character, now)
+    local standEvents = character and character:FindFirstChild("StandEvents")
+    if not standEvents then
+        return nil
+    end
+    local candidates = {}
+
+    local nervePin = standEvents:FindFirstChild("NervePin")
+    local blockRemote = standEvents:FindFirstChild("Block")
+    if nervePin and nervePin:IsA("RemoteEvent") and blockRemote and blockRemote:IsA("RemoteEvent") then
+        local gtReady = math.max(
+            dkau.readyAt.gt or 0,
+            cooldowns["nerveseveringpin"] or 0,
+            cooldowns["nervepin"] or 0
+        )
+        if now >= gtReady and now >= (dkau.localLock.gt or 0) then
+            candidates[#candidates + 1] = {id = "gt", readyAt = gtReady, order = 1, nervePin = nervePin, block = blockRemote}
+        end
+    end
+
+    local groundSlam = standEvents:FindFirstChild("GroundSlam")
+    if groundSlam and groundSlam:IsA("RemoteEvent") then
+        local hReady = math.max(
+            dkau.readyAt.h or 0,
+            cooldowns["bloodsplatter"] or 0,
+            cooldowns["groundslam"] or 0
+        )
+        if now >= hReady and now >= (dkau.localLock.h or 0) then
+            candidates[#candidates + 1] = {id = "h", readyAt = hReady, order = 2, groundSlam = groundSlam}
+        end
+    end
+
+    local extraT = dkau.findExtraTMove(character)
+    if extraT then
+        local tReady = math.max(
+            dkau.readyAt.t or 0,
+            cooldowns["scalpelrain"] or 0,
+            cooldowns[normalize(extraT.name)] or 0
+        )
+        if now >= tReady and now >= (dkau.localLock.t or 0) then
+            candidates[#candidates + 1] = {id = "t", readyAt = tReady, order = 3, move = extraT}
+        end
+    end
+
+    if #candidates == 0 then
+        return nil
+    end
+    table.sort(candidates, function(a, b)
+        if math.abs(a.readyAt - b.readyAt) > 0.05 then
+            return a.readyAt < b.readyAt
+        end
+        return a.order < b.order
+    end)
+    return candidates[1]
+end
+
+function dkau.step(targetPart, rootPart, character, humanoid, allowCast)
+    if not dkau.active() then
+        dkau.releaseTHold(os.clock())
+        return false
+    end
+    local now = os.clock()
+    if isCharacterFrozen(character) then
+        return true
+    end
+    if not targetPart or not targetPart.Parent or not isValidWorldPosition(targetPart.Position) then
+        return false
+    end
+    ensureStandSummoned()
+
+    local targetModel = targetPart.Parent
+    local standEvents = character and character:FindFirstChild("StandEvents")
+    if targetModel ~= dkau.targetModel then
+        dkau.releaseTHold(now)
+        dkau.targetModel = targetModel
+        dkau.targetReadyAt = now + 1.0
+        dkau.hovering = true
+        dkau.downMode = nil
+        dkau.arrivedAt = 0
+        dkau.castHoldUntil = 0
+        dkau.castMinHoldUntil = 0
+        dkau.lastCastId = nil
+        dkau.bleed = nil
+    end
+
+    local settling = now < (dkau.targetReadyAt or 0)
+    local moveCd = character:FindFirstChild("MoveCD")
+    local isBusy = moveCd and moveCd:IsA("BoolValue") and moveCd.Value == true or false
+
+    if dkau.tHold then
+        if not dkau.tHold.remote or not dkau.tHold.remote.Parent or now >= dkau.tHold.endAt then
+            dkau.releaseTHold(now)
+        else
+            if now >= (dkau.tHold.nextAimAt or 0) then
+                dkau.tHold.nextAimAt = now + 0.08
+                dkau.aimMouse(standEvents, targetPart.Position)
+            end
+            local bleedHit = dkau.bleed and dkau.bleed.skill == "t" and (dkau.bleed.impactSeen or (dkau.bleed.ticks or 0) > 0 or dkau.bleed.ack)
+            if not dkau.tHold.fallbackTried and not isBusy and not bleedHit and now - dkau.tHold.startAt >= 0.25 then
+                dkau.tHold.fallbackTried = true
+                pcall(function()
+                    dkau.tHold.remote:FireServer(targetPart.Position)
+                end)
+            end
+        end
+    end
+
+    local holdingT = dkau.tHold ~= nil
+    local bleedWaiting = dkau.isBleedWaiting(targetModel, now)
+    local nextSkill = (not settling and not holdingT and not bleedWaiting) and dkau.nextReady(character, now) or nil
+
+    local meleeHolding = false
+    if not settling and not holdingT and dkau.lastCastId == "h" then
+        local hitLanded = dkau.bleed and dkau.bleed.skill == "h" and (dkau.bleed.impactSeen or (dkau.bleed.ticks or 0) > 0)
+        if now < (dkau.castMinHoldUntil or 0) then
+            meleeHolding = true
+        elseif isBusy then
+            meleeHolding = true
+        elseif not hitLanded and now < (dkau.castHoldUntil or 0) then
+            meleeHolding = true
+        end
+    end
+    local wantT = (not settling) and (holdingT or (nextSkill ~= nil and nextSkill.id == "t"))
+    local wantH = (not settling) and (not wantT) and ((nextSkill ~= nil and nextSkill.id == "h") or meleeHolding)
+    local needDown = wantT or wantH
+
+    if needDown then
+        if not aimHumanoid then
+            aimHumanoid, aimAutoRotate = humanoid, humanoid.AutoRotate
+        end
+        humanoid.AutoRotate = false
+
+        local desiredMode = wantT and "t" or "h"
+        if dkau.hovering or dkau.downMode ~= desiredMode then
+            dkau.hovering = false
+            dkau.downMode = desiredMode
+            dkau.arrivedAt = now
+        end
+        local look = targetPart.CFrame.LookVector
+        local flatLook = Vector3.new(look.X, 0, look.Z)
+        local backDir = flatLook.Magnitude > 0.01 and -flatLook.Unit or Vector3.new(0, 0, 1)
+        local attackDist = desiredMode == "t" and 20 or 7
+        local behindPos = targetPart.Position + backDir * attackDist
+        local attackCF = CFrame.lookAt(behindPos, Vector3.new(targetPart.Position.X, behindPos.Y, targetPart.Position.Z))
+        rootPart.CFrame = attackCF
+        rootPart.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+        rootPart.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+
+        local dist = (rootPart.Position - targetPart.Position).Magnitude
+        if allowCast and not holdingT and nextSkill and now >= ((dkau.arrivedAt or 0) + 0.15) and not isBusy and now >= (cooldowns["endlag"] or 0) then
+            if nextSkill.id == "h" and dist <= 10 then
+                dkau.localLock.h = now + 0.85
+                dkau.lastCastId = "h"
+                dkau.castMinHoldUntil = now + 0.30
+                dkau.castHoldUntil = now + 0.70
+                dkau.startBleed(targetModel, "h", now)
+                pcall(function()
+                    nextSkill.groundSlam:FireServer()
+                end)
+            elseif nextSkill.id == "t" and nextSkill.move and dist <= 24 then
+                local holdDur = dkau.tHoldDuration or 1.0
+                dkau.localLock.t = now + holdDur + 0.85
+                dkau.lastCastId = "t"
+                dkau.lastExtraTAt = now
+                dkau.castHoldUntil = now + holdDur + 0.15
+                dkau.startBleed(targetModel, "t", now)
+                dkau.aimMouse(standEvents, targetPart.Position)
+                dkau.tHold = {
+                    remote = nextSkill.move.remote,
+                    startAt = now,
+                    endAt = now + holdDur,
+                    nextAimAt = now + 0.08,
+                    fallbackTried = false,
+                    target = targetModel
+                }
+                pcall(function()
+                    nextSkill.move.remote:FireServer(true, targetPart.Position)
+                end)
+            end
+        end
+    else
+        restoreAutoRotate()
+        dkau.hovering = true
+        dkau.downMode = nil
+        local hoverPos = targetPart.Position + Vector3.new(0, dkau.hoverY(), 0)
+        rootPart.CFrame = CFrame.new(hoverPos)
+        rootPart.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+        rootPart.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+
+        if allowCast and not settling and not holdingT and nextSkill and nextSkill.id == "gt" and not isBusy and now >= (cooldowns["endlag"] or 0) then
+            dkau.localLock.gt = now + 0.85
+            dkau.lastCastId = "gt"
+            dkau.castHoldUntil = now + 0.12
+            dkau.startBleed(targetModel, "gt", now)
+            pcall(function()
+                nextSkill.block:FireServer(false)
+                nextSkill.nervePin:FireServer(targetPart.Position)
+            end)
+        end
+    end
+    return true
+end
+
+local worldBoss = {
+    active = false,
+    status = "Off",
+    kills = 0,
+    postKillDelay = 5,
+    retryAt = setmetatable({}, {__mode = "k"}),
+    labelCache = setmetatable({}, {__mode = "k"}),
+    heavenModels = setmetatable({}, {__mode = "k"}),
+    definitions = {
+        {label = "Heaven Arena Boss", names = {}, minLevel = 250, encounter = "Hysteria"},
+        {label = "Dio Over Heaven", names = {"Dio Over Heaven", "Dio OH", "Dio_Coffin"}, minHealth = 100000},
+        {label = "TOWH", names = {"TOWH", "TWOH", "Towh_Coffin"}, minHealth = 100000},
+        {label = "Memory", names = {"Memory", "STUTowh"}, minHealth = 100000},
+        {label = "Chaka", names = {"Chaka"}},
+        {label = "Giorno Giovanna Requiem", names = {"Giorno Giovanna Requiem"}},
+        {label = "Johnny Joestar", names = {"Johnny Joestar"}},
+        {label = "Jotaro Over Heaven", names = {"Jotaro Over Heaven", "Heaven Ascended Jotaro", "Heaven Ascension Jotaro"}},
+        {label = "Dio Brando", names = {"Dio Brando"}},
+        {label = "Alternate Jotaro Part 4", names = {"Alternate Jotaro Part 4", "Alternate Jotaro Kujo P4"}}
+    }
+}
+
+local giftFarm = {
+    collecting = false,
+    status = "Off",
+    looted = 0,
+    origHold = setmetatable({}, {__mode = "k"}),
+    skipUntil = setmetatable({}, {__mode = "k"})
+}
+
+function worldBoss.isHeaven(model)
+    local attr = model:GetAttribute("HysteriaEncounterActive")
+    return worldBoss.heavenModels[model] ~= nil or type(attr) == "boolean"
+end
+
+function worldBoss.heavenActive(model)
+    local entry = worldBoss.heavenModels[model]
+    return model.Parent ~= nil
+        and model:GetAttribute("HysteriaEncounterActive") ~= false
+        and (not entry or entry.active ~= false)
+end
+
+function worldBoss.observeHeaven(payload)
+    if not isRunning or type(payload) ~= "table" or payload.ContractVersion ~= 1 or type(payload.Token) ~= "string" then
+        return false
+    end
+    if payload.Action == "Ended" or payload.Action == "Defeated" then
+        for _, entry in pairs(worldBoss.heavenModels) do
+            if entry.token == payload.Token then
+                entry.active = false
+                if payload.Action == "Defeated" then
+                    entry.defeated = true
+                end
+            end
+        end
+        return true
+    end
+    local bossModel = payload.Boss
+    if typeof(bossModel) ~= "Instance" or not bossModel:IsA("Model") or Players:GetPlayerFromCharacter(bossModel) then
+        return false
+    end
+    local existing = worldBoss.heavenModels[bossModel]
+    if existing and existing.token == payload.Token and not existing.active then
+        return false
+    end
+    worldBoss.heavenModels[bossModel] = {token = payload.Token, active = true}
+    return true
+end
+
+function worldBoss.bindHeaven()
+    local remotesFolder = ReplicatedStorage:FindFirstChild("HysteriaBossRemotes")
+    local stateRemote = remotesFolder and remotesFolder:FindFirstChild("StateChanged")
+    if worldBoss.heavenRemote == stateRemote then
+        return
+    end
+    worldBoss.heavenRemote = stateRemote
+    if connections.HeavenBossState then
+        pcall(function()
+            connections.HeavenBossState:Disconnect()
+        end)
+        connections.HeavenBossState = nil
+    end
+    if not stateRemote or not stateRemote:IsA("RemoteEvent") then
+        return
+    end
+    track(stateRemote.OnClientEvent:Connect(function(payload)
+        worldBoss.heavenRevision = (worldBoss.heavenRevision or 0) + 1
+        worldBoss.observeHeaven(payload)
+    end), "HeavenBossState")
+    local getStateRemote = remotesFolder:FindFirstChild("GetState")
+    if getStateRemote and getStateRemote:IsA("RemoteFunction") then
+        local rev = worldBoss.heavenRevision or 0
+        task.spawn(function()
+            local ok, state = pcall(function()
+                return getStateRemote:InvokeServer()
+            end)
+            if ok and isRunning and (worldBoss.heavenRevision or 0) == rev and worldBoss.heavenRemote == stateRemote then
+                worldBoss.observeHeaven(state)
+            end
+        end)
+    end
+end
+
+function worldBoss.candidates()
+    local living = workspace:FindFirstChild("Living")
+    local list = living and living:GetChildren() or {}
+    local seen = {}
+    for _, child in ipairs(list) do
+        seen[child] = true
+    end
+    for model in pairs(worldBoss.heavenModels) do
+        if model.Parent and not seen[model] then
+            list[#list + 1] = model
+        end
+    end
+    return list
+end
+
+function worldBoss.overhead(model, normName)
+    local cached = worldBoss.labelCache[model]
+    local now = os.clock()
+    if cached and now < cached.at then
+        return cached[normName] == true
+    end
+    local entry = {at = now + 2}
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("TextLabel") and d:FindFirstAncestorWhichIsA("BillboardGui") then
+            entry[normalize(d.Text:gsub("<[^>]*>", ""))] = true
+        end
+    end
+    worldBoss.labelCache[model] = entry
+    return entry[normName] == true
+end
+
+function worldBoss.identity(name, displayName)
+    for _, norm in ipairs({normalize(name), normalize(displayName or "")}) do
+        if norm ~= "" then
+            for _, def in ipairs(worldBoss.definitions) do
+                for _, alias in ipairs(def.names) do
+                    if normalize(alias) == norm then
+                        return def
+                    end
+                end
+            end
+        end
+    end
+end
+
+function worldBoss.resolve(model, targets)
+    if not model or not model:IsA("Model") or Players:GetPlayerFromCharacter(model) then
+        return nil
+    end
+    local hum = model:FindFirstChildWhichIsA("Humanoid")
+    if not hum then
+        return nil
+    end
+    if worldBoss.isHeaven(model) then
+        return targets.heavenarenaboss == true and "Heaven Arena Boss" or nil
+    end
+    local matchedDef = worldBoss.identity(model.Name, hum.DisplayName)
+    if matchedDef then
+        if targets[normalize(matchedDef.label)] ~= true then
+            return nil
+        end
+        if (tonumber(hum.MaxHealth) or 0) < (matchedDef.minHealth or 0) then
+            return nil
+        end
+        return matchedDef.label
+    end
+    for _, def in ipairs(worldBoss.definitions) do
+        local minHealth = def.minHealth or (def.label == "Jotaro Over Heaven" and 6000 or 100000)
+        if hum.MaxHealth >= minHealth then
+            for _, alias in ipairs(def.names) do
+                if worldBoss.overhead(model, normalize(alias)) then
+                    return targets[normalize(def.label)] == true and def.label or nil
+                end
+            end
+        end
+    end
+    return nil
+end
+
+function worldBoss.position(model)
+    local rootPart = model:FindFirstChild("HumanoidRootPart")
+    if rootPart then
+        return rootPart.Position, rootPart
+    end
+    local ok, pivot = pcall(function()
+        return model:GetPivot()
+    end)
+    if ok and pivot then
+        return pivot.Position, nil
+    end
+    return nil, nil
+end
+
+function worldBoss.find()
+    local rootPart = getRootPart()
+    if not rootPart then
+        return nil
+    end
+    local bestModel, bestLabel, bestDist = nil, nil, math.huge
+    for _, candidate in ipairs(worldBoss.candidates()) do
+        if candidate:IsA("Model") and not Players:GetPlayerFromCharacter(candidate) then
+            local hum = candidate:FindFirstChildWhichIsA("Humanoid")
+            local label = hum and worldBoss.resolve(candidate, Config.BossTargets)
+            if worldBoss.isHeaven(candidate) and (getPlayerLevel() < 250 or not worldBoss.heavenActive(candidate)) then
+                label = nil
+            end
+            if
+                label
+                and hum.Health > 0 and os.clock() >= (worldBoss.retryAt[candidate] or 0)
+                and not ((normalize(candidate.Name) == "towhcoffin" or normalize(candidate.Name) == "diocoffin" or normalize(candidate.Name) == "stutowh") and candidate:GetAttribute("CoffinBossReady") == false)
+            then
+                local pos = worldBoss.position(candidate)
+                if pos and isValidWorldPosition(pos) then
+                    local dist = (pos - rootPart.Position).Magnitude
+                    if dist < bestDist then
+                        bestModel, bestLabel, bestDist = candidate, label, dist
+                    end
+                end
+            end
+        end
+    end
+    return bestModel, bestLabel
+end
+
+function worldBoss.acquire(model, label, now)
+    if worldBoss.isHeaven(model) and (getPlayerLevel() < 250 or not worldBoss.heavenActive(model)) then
+        return false
+    end
+    local char = getCharacter()
+    local rootPart = getRootPart()
+    if not rootPart or isCharacterFrozen(char) then
+        return false
+    end
+    worldBoss.target = model
+    worldBoss.label = label
+    worldBoss.at = now
+    worldBoss.humanoid = model:FindFirstChildWhichIsA("Humanoid")
+    worldBoss.progressAt = now
+    worldBoss.lastHP = worldBoss.humanoid and worldBoss.humanoid.Health
+    worldBoss.character = char
+    worldBoss.returnCFrame = isValidCFrame(rootPart.CFrame) and rootPart.CFrame or nil
+    worldBoss.frozenAt = nil
+    worldBoss.active = true
+    worldBoss.deadAt = nil
+    worldBoss.streamAt = now
+    worldBoss.streamRequested = false
+    worldBoss.status = "Fighting " .. label
+    return true
+end
+
+function worldBoss.release(now, reason, killed)
+    if not worldBoss.active then
+        return
+    end
+    dkau.reset()
+    local rootPart, character = getRootPart(), getCharacter()
+    local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
+    if
+        isRunning
+        and rootPart and character == worldBoss.character and humanoid and humanoid.Health > 0
+        and not isCharacterFrozen(character)
+        and isValidCFrame(worldBoss.returnCFrame)
+    then
+        rootPart.CFrame = worldBoss.returnCFrame
+        rootPart.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+        rootPart.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+    end
+    if humanoid and humanoid.Parent and not isCharacterFrozen(character) then
+        local cam = workspace.CurrentCamera
+        if cam and cam.CameraSubject ~= humanoid then
+            cam.CameraSubject = humanoid
+        end
+    end
+    if killed then
+        worldBoss.kills = worldBoss.kills + 1
+    end
+    worldBoss.active = false
+    worldBoss.target = nil
+    worldBoss.returnCFrame = nil
+    worldBoss.character = nil
+    worldBoss.humanoid = nil
+    worldBoss.deadAt = nil
+    worldBoss.frozenAt = nil
+    worldBoss.status = Config.AutoBoss and "Watching selected bosses" or "Off"
+end
+
+function worldBoss.waitAfterKill(now, reason)
+    if not worldBoss.deadAt then
+        worldBoss.deadAt = now
+        dkau.reset()
+    end
+    if isCharacterFrozen(getCharacter()) then
+        worldBoss.status = string.format("Killed %s | Waiting TS", worldBoss.label or "Boss")
+        return
+    end
+    local delay = worldBoss.postKillDelay or 5
+    local remaining = delay - (now - worldBoss.deadAt)
+    if remaining <= 0 and not giftFarm.collecting then
+        worldBoss.release(now, reason, true)
+    elseif remaining <= 0 then
+        worldBoss.status = string.format("Killed %s | Finishing gift", worldBoss.label or "Boss")
+    else
+        worldBoss.status = string.format("Killed %s | Waiting %.1fs", worldBoss.label or "Boss", remaining)
+    end
+end
+
+function worldBoss.selectionChanged()
+    if not worldBoss.active then
+        return
+    end
+    local hum = worldBoss.target and worldBoss.target.Parent and worldBoss.target:FindFirstChildWhichIsA("Humanoid")
+    if
+        not Config.AutoBoss
+        or Config.BossTargets[normalize(worldBoss.label)] ~= true
+        or (not worldBoss.deadAt and hum and hum.Health > 0 and worldBoss.resolve(worldBoss.target, Config.BossTargets) ~= worldBoss.label)
+    then
+        worldBoss.release(os.clock(), "Selection changed", false)
+    end
+end
+
+function worldBoss.tick(now)
+    if now >= (worldBoss.heavenBindAt or 0) then
+        worldBoss.heavenBindAt = now + 1
+        worldBoss.bindHeaven()
+    end
+    worldBoss.selectionChanged()
+    if not Config.AutoBoss then
+        worldBoss.release(now, "Off", false)
+        worldBoss.status = "Off"
+        return
+    end
+    local character, rootPart = getCharacter(), getRootPart()
+    local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
+    if not rootPart or not humanoid or humanoid.Health <= 0 then
+        worldBoss.release(now, "Respawning", false)
+        worldBoss.status = "Waiting for character"
+        return
+    end
+    if getStandId() ~= "Doppio" then
+        if worldBoss.active then
+            worldBoss.release(now, "Wrong stand", false)
+        end
+        worldBoss.status = "Equip Doppio KCAU (DKAU)!"
+        return
+    end
+    if not worldBoss.active then
+        if next(Config.BossTargets) == nil then
+            worldBoss.status = "Select at least one boss"
+            return
+        end
+        if isCharacterFrozen(character) then
+            worldBoss.status = "Time Stop | Waiting..."
+            return
+        end
+        local boss, label = worldBoss.find()
+        if not boss then
+            worldBoss.status = "Watching selected bosses"
+            return
+        end
+        if not worldBoss.acquire(boss, label, now) then
+            return
+        end
+    end
+    if character ~= worldBoss.character then
+        worldBoss.release(now, "Character changed", false)
+        return
+    end
+    if not worldBoss.target or not worldBoss.target.Parent then
+        local heavenEntry = worldBoss.target and worldBoss.heavenModels[worldBoss.target]
+        local wasDead = worldBoss.deadAt ~= nil
+            or (worldBoss.humanoid and worldBoss.humanoid.Health <= 0)
+            or (heavenEntry and heavenEntry.defeated == true)
+        if wasDead then
+            worldBoss.waitAfterKill(now, "Death confirmed")
+        else
+            worldBoss.release(now, "Despawned", false)
+        end
+        return
+    end
+    local bossHumanoid = worldBoss.target:FindFirstChildWhichIsA("Humanoid")
+    if bossHumanoid then
+        worldBoss.humanoid = bossHumanoid
+    end
+    local heavenEntry = worldBoss.heavenModels[worldBoss.target]
+    if
+        worldBoss.deadAt ~= nil
+        or (bossHumanoid and bossHumanoid.Health <= 0)
+        or (heavenEntry and heavenEntry.defeated == true)
+    then
+        worldBoss.waitAfterKill(now, "Death confirmed")
+        return
+    end
+    if worldBoss.resolve(worldBoss.target, Config.BossTargets) ~= worldBoss.label then
+        worldBoss.release(now, "Selection changed", false)
+        return
+    end
+    if worldBoss.isHeaven(worldBoss.target) and (getPlayerLevel() < 250 or not worldBoss.heavenActive(worldBoss.target)) then
+        worldBoss.release(now, "Heaven ended", false)
+        return
+    end
+    if isCharacterFrozen(character) then
+        if not worldBoss.frozenAt then
+            worldBoss.frozenAt = now
+        end
+        worldBoss.status = string.format("Time Stop (%s) | Waiting", worldBoss.label or "Boss")
+        return
+    elseif worldBoss.frozenAt then
+        local frozenElapsed = math.max(0, now - worldBoss.frozenAt)
+        worldBoss.frozenAt = nil
+        if worldBoss.progressAt then
+            worldBoss.progressAt = worldBoss.progressAt + frozenElapsed
+        end
+        if worldBoss.streamAt then
+            worldBoss.streamAt = worldBoss.streamAt + frozenElapsed
+            worldBoss.streamRequested = false
+        end
+        dkau.arrivedAt = now
+    end
+    local bossPos, bossRoot = worldBoss.position(worldBoss.target)
+    if bossPos and not isValidWorldPosition(bossPos) then
+        worldBoss.retryAt[worldBoss.target] = now + 15
+        worldBoss.release(now, "Boss out of map", false)
+        return
+    end
+    if not bossHumanoid or not bossRoot then
+        worldBoss.streamAt = worldBoss.streamAt or now
+        worldBoss.status = "Loading " .. tostring(worldBoss.label)
+        if not worldBoss.streamRequested and bossPos and isValidWorldPosition(bossPos) then
+            worldBoss.streamRequested = true
+            rootPart.CFrame = CFrame.new(bossPos + Vector3.new(0, 4, 6))
+        end
+        if now - worldBoss.streamAt >= 10 then
+            worldBoss.retryAt[worldBoss.target] = now + 30
+            worldBoss.release(now, "Parts unavailable", false)
+        end
+        return
+    end
+    worldBoss.streamAt = nil
+    worldBoss.streamRequested = false
+    if worldBoss.lastHP and bossHumanoid.Health < worldBoss.lastHP then
+        worldBoss.progressAt = now
+    end
+    worldBoss.progressAt, worldBoss.lastHP = worldBoss.progressAt or now, bossHumanoid.Health
+    if now - worldBoss.progressAt >= 60 then
+        worldBoss.retryAt[worldBoss.target] = now + 60
+        worldBoss.release(now, "No damage progress", false)
+        return
+    end
+    local bleedText = dkau.bleedStatus()
+    worldBoss.status = string.format("%s | HP %.0f/%.0f%s", worldBoss.label, bossHumanoid.Health, bossHumanoid.MaxHealth, bleedText and (" | " .. bleedText) or "")
+    dkau.step(bossRoot, rootPart, character, humanoid, true)
+end
+
+function giftFarm.getGiftFolders()
+    local folders = {}
+    local seen = {}
+    local function addFolder(inst)
+        if inst and not seen[inst] then
+            seen[inst] = true
+            folders[#folders + 1] = inst
+        end
+    end
+    addFolder(workspace:FindFirstChild("ChristmasBossGifts"))
+    addFolder(workspace:FindFirstChild("ChristmasGifts"))
+    for _, child in ipairs(workspace:GetChildren()) do
+        if not seen[child] and (child:IsA("Model") or child:IsA("Folder")) then
+            local low = child.Name:lower()
+            if low:find("christmas", 1, true) and low:find("gift", 1, true) then
+                addFolder(child)
+            end
+        end
+    end
+    if #folders == 0 then
+        addFolder(workspace:FindFirstChild("ChristmasBossGifts", true))
+        addFolder(workspace:FindFirstChild("ChristmasGifts", true))
+    end
+    return folders
+end
+
+function giftFarm.patchPrompt(prompt)
+    if not prompt or not prompt:IsA("ProximityPrompt") then
+        return
+    end
+    if giftFarm.origHold[prompt] == nil then
+        giftFarm.origHold[prompt] = prompt.HoldDuration
+    end
+    if Config.InstantInteract then
+        pcall(function()
+            prompt.HoldDuration = 0
+            prompt.RequiresLineOfSight = false
+        end)
+    end
+end
+
+function giftFarm.restorePrompts()
+    for prompt, dur in pairs(giftFarm.origHold) do
+        if prompt and prompt.Parent then
+            pcall(function()
+                prompt.HoldDuration = dur
+            end)
+        end
+    end
+end
+
+function giftFarm.patchAllPrompts()
+    for _, folder in ipairs(giftFarm.getGiftFolders()) do
+        for _, d in ipairs(folder:GetDescendants()) do
+            if d:IsA("ProximityPrompt") then
+                giftFarm.patchPrompt(d)
+            end
+        end
+    end
+end
+
+function giftFarm.getGiftPos(gift)
+    if not gift or not gift.Parent then
+        return nil
+    end
+    if gift:IsA("BasePart") then
+        return gift.Position
+    end
+    if gift:IsA("Model") then
+        local part = gift.PrimaryPart or gift:FindFirstChildWhichIsA("BasePart", true)
+        if part then
+            return part.Position
+        end
+        local ok, cf = pcall(function()
+            return gift:GetPivot()
+        end)
+        if ok and cf then
+            return cf.Position
+        end
+    end
+    return nil
+end
+
+function giftFarm.getGiftPrompt(gift)
+    if not gift or not gift.Parent then
+        return nil
+    end
+    for _, d in ipairs(gift:GetDescendants()) do
+        if d:IsA("ProximityPrompt") then
+            return d
+        end
+    end
+    return nil
+end
+
+function giftFarm.triggerPrompt(prompt)
+    if not prompt or not prompt.Parent then
+        return
+    end
+    giftFarm.patchPrompt(prompt)
+    if type(fireproximityprompt) == "function" then
+        pcall(fireproximityprompt, prompt)
+    else
+        pcall(function()
+            prompt:InputHoldBegin()
+            task.wait()
+            prompt:InputHoldEnd()
+        end)
+    end
+end
+
+function giftFarm.collectList(hrpPos)
+    local folders = giftFarm.getGiftFolders()
+    if #folders == 0 then
+        return {}
+    end
+    local now = os.clock()
+    local list = {}
+    local seenGifts = {}
+    for _, folder in ipairs(folders) do
+        local isBossFolder = folder.Name:lower():find("boss", 1, true) ~= nil
+        for _, child in ipairs(folder:GetChildren()) do
+            if not seenGifts[child] and (child:IsA("Model") or child:IsA("BasePart")) and now >= (giftFarm.skipUntil[child] or 0) then
+                seenGifts[child] = true
+                local pos = giftFarm.getGiftPos(child)
+                local prompt = giftFarm.getGiftPrompt(child)
+                if pos and isValidWorldPosition(pos) and (not prompt or prompt.Enabled) then
+                    local isBlue = isBossFolder or child.Name:lower():find("blue", 1, true) ~= nil
+                    local dist = hrpPos and (pos - hrpPos).Magnitude or 0
+                    list[#list + 1] = {
+                        obj = child,
+                        pos = pos,
+                        prompt = prompt,
+                        isBlue = isBlue,
+                        dist = dist
+                    }
+                end
+            end
+        end
+    end
+    table.sort(list, function(a, b)
+        if a.isBlue ~= b.isBlue then
+            return a.isBlue
+        end
+        return a.dist < b.dist
+    end)
+    return list
+end
+
+function giftFarm.blocked()
+    if not isRunning then
+        return true
+    end
+    if worldBoss.active and worldBoss.deadAt == nil then
+        return true
+    end
+    if isCharacterFrozen(getCharacter()) then
+        return true
+    end
+    return false
+end
+
+function giftFarm.lootOne(giftEntry, count)
+    local gift = giftEntry.obj
+    local character = getCharacter()
+    local hrp = getRootPart()
+    local hum = character and character:FindFirstChildWhichIsA("Humanoid")
+    if not hrp or not hum or hum.Health <= 0 then
+        return false
+    end
+    giftFarm.collecting = true
+    giftFarm.status = string.format("Opening %s (%d)", gift.Name, count)
+
+    local pos = giftFarm.getGiftPos(gift)
+    local collected = false
+    if pos and isValidWorldPosition(pos) then
+        hrp.CFrame = CFrame.new(pos + Vector3.new(0, 2.5, 0))
+        hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+        hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+        task.wait(0.03)
+
+        local deadline = os.clock() + 0.6
+        while isRunning and Config.AutoGift and not giftFarm.blocked() and os.clock() < deadline do
+            if not gift.Parent then
+                collected = true
+                break
+            end
+            local curChar = getCharacter()
+            local curHrp = getRootPart()
+            local curHum = curChar and curChar:FindFirstChildWhichIsA("Humanoid")
+            if not curHrp or not curHum or curHum.Health <= 0 then
+                break
+            end
+            local prompt = giftFarm.getGiftPrompt(gift)
+            if prompt then
+                if not prompt.Enabled then
+                    collected = true
+                    break
+                end
+                local curPos = giftFarm.getGiftPos(gift)
+                if curPos and isValidWorldPosition(curPos) and (curHrp.Position - curPos).Magnitude > 6 then
+                    curHrp.CFrame = CFrame.new(curPos + Vector3.new(0, 2.5, 0))
+                    curHrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+                end
+                giftFarm.triggerPrompt(prompt)
+            end
+            task.wait(0.04)
+        end
+    end
+
+    giftFarm.collecting = false
+    if collected or not gift.Parent then
+        giftFarm.looted = giftFarm.looted + 1
+        giftFarm.status = "Opened | Total: " .. tostring(giftFarm.looted)
+        return true
+    end
+    giftFarm.skipUntil[gift] = os.clock() + 2
+    return false
+end
+
+local function bindGameEvents()
+    local eventsFolder = ReplicatedStorage:FindFirstChild("Events")
+    if eventsFolder then
+        local cdRemote = eventsFolder:FindFirstChild("CoolDownGUI")
+        if cdRemote and cdRemote:IsA("RemoteEvent") then
+            track(cdRemote.OnClientEvent:Connect(function(moveName, value)
+                if not isRunning or type(moveName) ~= "string" then
+                    return
+                end
+                local now = os.clock()
+                local key = normalize(moveName)
+                if value == "ClearAll" then
+                    cooldowns = {}
+                elseif value == "Clear" then
+                    cooldowns[key] = nil
+                elseif type(value) == "number" and value > 0 and value < math.huge then
+                    cooldowns[key] = now + value
+                end
+                dkau.onCooldown(moveName, value)
+            end), "CoolDownGUI")
+        end
+
+        local vfxRemote = eventsFolder:FindFirstChild("Vfx")
+        if vfxRemote and vfxRemote:IsA("RemoteEvent") then
+            track(vfxRemote.OnClientEvent:Connect(function(payload, hitTarget, damage, damageType)
+                if not isRunning then
+                    return
+                end
+                if payload == "hit" then
+                    dkau.onVfxHit(hitTarget, damage, damageType, os.clock())
+                end
+            end), "Vfx")
+        end
+
+        local tsRemote = eventsFolder:FindFirstChild("TSEffect") or ReplicatedStorage:FindFirstChild("TSEffect", true)
+        if tsRemote and tsRemote:IsA("RemoteEvent") then
+            track(tsRemote.OnClientEvent:Connect(function(action)
+                if not isRunning then
+                    return
+                end
+                if action == "Start" then
+                    tsState.active = true
+                    tsState.startedAt = os.clock()
+                elseif action == "End" then
+                    tsState.active = false
+                    tsState.endedAt = os.clock()
+                end
+            end), "TSEffect")
+        end
+    end
+
+    track(ProximityPromptService.PromptShown:Connect(function(prompt)
+        if isRunning and Config.InstantInteract then
+            giftFarm.patchPrompt(prompt)
+        end
+    end))
+
+    track(ProximityPromptService.PromptButtonHoldBegan:Connect(function(prompt)
+        if isRunning and Config.InstantInteract then
+            giftFarm.patchPrompt(prompt)
+            if type(fireproximityprompt) == "function" then
+                pcall(fireproximityprompt, prompt)
+            end
+        end
+    end))
+
+    track(workspace.DescendantAdded:Connect(function(desc)
+        if not isRunning or not Config.InstantInteract then
+            return
+        end
+        if desc:IsA("ProximityPrompt") then
+            for _, folder in ipairs(giftFarm.getGiftFolders()) do
+                if desc:IsDescendantOf(folder) then
+                    giftFarm.patchPrompt(desc)
+                    break
+                end
+            end
+        end
+    end))
+
+    track(RunService.Heartbeat:Connect(function()
+        if not isRunning then
+            return
+        end
+        if worldBoss.active and not worldBoss.deadAt and Config.AutoBoss then
+            worldBoss.selectionChanged()
+            if not worldBoss.active then
+                return
+            end
+            local character, rootPart = getCharacter(), getRootPart()
+            local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
+            local target = worldBoss.target
+            local bossHum = target and target.Parent and target:FindFirstChildWhichIsA("Humanoid")
+            local bossRoot = target and target.Parent and target:FindFirstChild("HumanoidRootPart")
+            if
+                character == worldBoss.character
+                and rootPart and humanoid and humanoid.Health > 0
+                and bossHum and bossHum.Health > 0 and bossRoot
+                and not isCharacterFrozen(character)
+            then
+                dkau.step(bossRoot, rootPart, character, humanoid, false)
+            end
+        elseif aimHumanoid and not isCharacterFrozen(getCharacter()) then
+            restoreAutoRotate()
+        end
+    end), "Heartbeat")
+end
+bindGameEvents()
+worldBoss.bindHeaven()
+
+task.spawn(function()
+    while isRunning do
+        pcall(worldBoss.tick, os.clock())
+        task.wait(0.05)
+    end
+end)
+
+task.spawn(function()
+    giftFarm.patchAllPrompts()
+    while isRunning do
+        local ok = pcall(function()
+            if not Config.AutoGift then
+                giftFarm.status = "Off | Looted: " .. tostring(giftFarm.looted)
+                task.wait(0.2)
+                return
+            end
+            if giftFarm.blocked() then
+                giftFarm.status = "Paused (Boss / TS) | Looted: " .. tostring(giftFarm.looted)
+                task.wait(0.15)
+                return
+            end
+            local char = getCharacter()
+            local hrp = getRootPart()
+            local hum = char and char:FindFirstChildWhichIsA("Humanoid")
+            if not hrp or not hum or hum.Health <= 0 then
+                giftFarm.status = "Waiting for character"
+                task.wait(0.25)
+                return
+            end
+            local gifts = giftFarm.collectList(hrp.Position)
+            if #gifts > 0 then
+                giftFarm.lootOne(gifts[1], #gifts)
+            else
+                giftFarm.status = "Watching Gifts | Looted: " .. tostring(giftFarm.looted)
+                task.wait(0.15)
+            end
+        end)
+        if not ok then
+            giftFarm.collecting = false
+            task.wait(0.3)
+        end
+    end
+end)
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "SURLiteMenu"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 99999
+pcall(function()
+    gui.Parent = CoreGui
+end)
+if not gui.Parent then
+    gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.new(0, 290, 0, 345)
+mainFrame.Position = UDim2.new(0.5, -145, 0.5, -172)
+mainFrame.BackgroundColor3 = Color3.fromRGB(18, 20, 28)
+mainFrame.BackgroundTransparency = 0.05
+mainFrame.Active = true
+mainFrame.Parent = gui
+Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 12)
+local mainStroke = Instance.new("UIStroke", mainFrame)
+mainStroke.Color = Color3.fromRGB(120, 95, 255)
+mainStroke.Thickness = 1.5
+
+local miniBtn = Instance.new("TextButton")
+miniBtn.Size = UDim2.new(0, 96, 0, 32)
+miniBtn.Position = UDim2.new(0, 14, 0.5, -16)
+miniBtn.BackgroundColor3 = Color3.fromRGB(24, 26, 38)
+miniBtn.Text = "SUR Lite"
+miniBtn.TextColor3 = Color3.fromRGB(235, 235, 255)
+miniBtn.Font = Enum.Font.GothamBold
+miniBtn.TextSize = 12
+miniBtn.Visible = false
+miniBtn.Active = true
+miniBtn.Parent = gui
+Instance.new("UICorner", miniBtn).CornerRadius = UDim.new(0, 8)
+local miniStroke = Instance.new("UIStroke", miniBtn)
+miniStroke.Color = Color3.fromRGB(120, 95, 255)
+miniStroke.Thickness = 1.5
+
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 34)
+header.BackgroundColor3 = Color3.fromRGB(26, 28, 42)
+header.Parent = mainFrame
+Instance.new("UICorner", header).CornerRadius = UDim.new(0, 12)
+
+local headerFix = Instance.new("Frame")
+headerFix.Size = UDim2.new(1, 0, 0, 10)
+headerFix.Position = UDim2.new(0, 0, 1, -10)
+headerFix.BackgroundColor3 = Color3.fromRGB(26, 28, 42)
+headerFix.BorderSizePixel = 0
+headerFix.Parent = header
+
+local titleLbl = Instance.new("TextLabel")
+titleLbl.Size = UDim2.new(1, -76, 1, 0)
+titleLbl.Position = UDim2.new(0, 12, 0, 0)
+titleLbl.BackgroundTransparency = 1
+titleLbl.Text = "SUR Lite | DKAU & Gift"
+titleLbl.TextColor3 = Color3.fromRGB(240, 240, 255)
+titleLbl.Font = Enum.Font.GothamBold
+titleLbl.TextSize = 13
+titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+titleLbl.Parent = header
+
+local minBtn = Instance.new("TextButton")
+minBtn.Size = UDim2.new(0, 26, 0, 24)
+minBtn.Position = UDim2.new(1, -60, 0, 5)
+minBtn.BackgroundColor3 = Color3.fromRGB(52, 56, 78)
+minBtn.Text = "-"
+minBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+minBtn.Font = Enum.Font.GothamBold
+minBtn.TextSize = 14
+minBtn.Parent = header
+Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 6)
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 26, 0, 24)
+closeBtn.Position = UDim2.new(1, -30, 0, 5)
+closeBtn.BackgroundColor3 = Color3.fromRGB(190, 55, 65)
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 12
+closeBtn.Parent = header
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
+
+local tabBar = Instance.new("Frame")
+tabBar.Size = UDim2.new(1, -16, 0, 28)
+tabBar.Position = UDim2.new(0, 8, 0, 40)
+tabBar.BackgroundTransparency = 1
+tabBar.Parent = mainFrame
+
+local bossTabBtn = Instance.new("TextButton")
+bossTabBtn.Size = UDim2.new(0.5, -3, 1, 0)
+bossTabBtn.Position = UDim2.new(0, 0, 0, 0)
+bossTabBtn.BackgroundColor3 = Color3.fromRGB(105, 80, 230)
+bossTabBtn.Text = "DKAU Boss"
+bossTabBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+bossTabBtn.Font = Enum.Font.GothamBold
+bossTabBtn.TextSize = 12
+bossTabBtn.Parent = tabBar
+Instance.new("UICorner", bossTabBtn).CornerRadius = UDim.new(0, 7)
+
+local giftTabBtn = Instance.new("TextButton")
+giftTabBtn.Size = UDim2.new(0.5, -3, 1, 0)
+giftTabBtn.Position = UDim2.new(0.5, 3, 0, 0)
+giftTabBtn.BackgroundColor3 = Color3.fromRGB(36, 40, 56)
+giftTabBtn.Text = "Christmas Gift"
+giftTabBtn.TextColor3 = Color3.fromRGB(200, 205, 225)
+giftTabBtn.Font = Enum.Font.GothamBold
+giftTabBtn.TextSize = 12
+giftTabBtn.Parent = tabBar
+Instance.new("UICorner", giftTabBtn).CornerRadius = UDim.new(0, 7)
+
+local bossPage = Instance.new("Frame")
+bossPage.Size = UDim2.new(1, -16, 1, -78)
+bossPage.Position = UDim2.new(0, 8, 0, 72)
+bossPage.BackgroundTransparency = 1
+bossPage.Parent = mainFrame
+
+local giftPage = Instance.new("Frame")
+giftPage.Size = UDim2.new(1, -16, 1, -78)
+giftPage.Position = UDim2.new(0, 8, 0, 72)
+giftPage.BackgroundTransparency = 1
+giftPage.Visible = false
+giftPage.Parent = mainFrame
+
+local function switchTab(tabName)
+    local isBoss = tabName == "boss"
+    bossPage.Visible = isBoss
+    giftPage.Visible = not isBoss
+    bossTabBtn.BackgroundColor3 = isBoss and Color3.fromRGB(105, 80, 230) or Color3.fromRGB(36, 40, 56)
+    bossTabBtn.TextColor3 = isBoss and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(200, 205, 225)
+    giftTabBtn.BackgroundColor3 = not isBoss and Color3.fromRGB(205, 65, 85) or Color3.fromRGB(36, 40, 56)
+    giftTabBtn.TextColor3 = not isBoss and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(200, 205, 225)
+end
+
+bossTabBtn.MouseButton1Click:Connect(function()
+    switchTab("boss")
+end)
+giftTabBtn.MouseButton1Click:Connect(function()
+    switchTab("gift")
+end)
+
+local function makeToggle(parent, label, yPos, getVal, setVal)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, 0, 0, 30)
+    btn.Position = UDim2.new(0, 0, 0, yPos)
+    btn.TextColor3 = Color3.fromRGB(245, 245, 255)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 12
+    btn.Parent = parent
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 7)
+
+    local function sync()
+        local on = getVal()
+        btn.Text = label .. (on and ": ON" or ": OFF")
+        btn.BackgroundColor3 = on and Color3.fromRGB(45, 155, 90) or Color3.fromRGB(40, 44, 60)
+    end
+    sync()
+    btn.MouseButton1Click:Connect(function()
+        setVal(not getVal())
+        sync()
+    end)
+    return btn, sync
+end
+
+makeToggle(bossPage, "Auto Farm Boss (DKAU)", 0, function()
+    return Config.AutoBoss
+end, function(val)
+    Config.AutoBoss = val
+    dkau.reset()
+    if not val then
+        worldBoss.release(os.clock(), "Off", false)
+    end
+end)
+
+local yRow = Instance.new("Frame")
+yRow.Size = UDim2.new(1, 0, 0, 28)
+yRow.Position = UDim2.new(0, 0, 0, 35)
+yRow.BackgroundColor3 = Color3.fromRGB(28, 31, 44)
+yRow.Parent = bossPage
+Instance.new("UICorner", yRow).CornerRadius = UDim.new(0, 7)
+
+local yLbl = Instance.new("TextLabel")
+yLbl.Size = UDim2.new(0.62, -8, 1, 0)
+yLbl.Position = UDim2.new(0, 10, 0, 0)
+yLbl.BackgroundTransparency = 1
+yLbl.Text = "DKAU Hover Y (default 150)"
+yLbl.TextColor3 = Color3.fromRGB(215, 220, 240)
+yLbl.Font = Enum.Font.GothamSemibold
+yLbl.TextSize = 11
+yLbl.TextXAlignment = Enum.TextXAlignment.Left
+yLbl.Parent = yRow
+
+local yBox = Instance.new("TextBox")
+yBox.Size = UDim2.new(0.36, -6, 0, 22)
+yBox.Position = UDim2.new(0.64, 0, 0, 3)
+yBox.BackgroundColor3 = Color3.fromRGB(18, 20, 30)
+yBox.Text = tostring(Config.HoverY or 150)
+yBox.PlaceholderText = "150"
+yBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+yBox.Font = Enum.Font.GothamBold
+yBox.TextSize = 12
+yBox.ClearTextOnFocus = false
+yBox.Parent = yRow
+Instance.new("UICorner", yBox).CornerRadius = UDim.new(0, 5)
+
+yBox.FocusLost:Connect(function()
+    local parsed = tonumber(tostring(yBox.Text or ""):match("^%s*(.-)%s*$"))
+    if parsed and parsed == parsed and parsed ~= math.huge and parsed ~= -math.huge then
+        Config.HoverY = math.max(-500, math.min(10000, parsed))
+        yBox.Text = tostring(Config.HoverY)
+        saveConfig()
+    else
+        yBox.Text = tostring(Config.HoverY or 150)
+    end
+end)
+
+local listHeader = Instance.new("Frame")
+listHeader.Size = UDim2.new(1, 0, 0, 22)
+listHeader.Position = UDim2.new(0, 0, 0, 68)
+listHeader.BackgroundTransparency = 1
+listHeader.Parent = bossPage
+
+local listTitle = Instance.new("TextLabel")
+listTitle.Size = UDim2.new(0.5, 0, 1, 0)
+listTitle.BackgroundTransparency = 1
+listTitle.Text = "Select Bosses:"
+listTitle.TextColor3 = Color3.fromRGB(185, 195, 225)
+listTitle.Font = Enum.Font.GothamBold
+listTitle.TextSize = 11
+listTitle.TextXAlignment = Enum.TextXAlignment.Left
+listTitle.Parent = listHeader
+
+local allBtn = Instance.new("TextButton")
+allBtn.Size = UDim2.new(0, 52, 0, 20)
+allBtn.Position = UDim2.new(1, -108, 0, 1)
+allBtn.BackgroundColor3 = Color3.fromRGB(48, 54, 76)
+allBtn.Text = "All"
+allBtn.TextColor3 = Color3.fromRGB(235, 240, 255)
+allBtn.Font = Enum.Font.GothamBold
+allBtn.TextSize = 11
+allBtn.Parent = listHeader
+Instance.new("UICorner", allBtn).CornerRadius = UDim.new(0, 5)
+
+local clearBtn = Instance.new("TextButton")
+clearBtn.Size = UDim2.new(0, 52, 0, 20)
+clearBtn.Position = UDim2.new(1, -52, 0, 1)
+clearBtn.BackgroundColor3 = Color3.fromRGB(68, 44, 54)
+clearBtn.Text = "Clear"
+clearBtn.TextColor3 = Color3.fromRGB(255, 230, 235)
+clearBtn.Font = Enum.Font.GothamBold
+clearBtn.TextSize = 11
+clearBtn.Parent = listHeader
+Instance.new("UICorner", clearBtn).CornerRadius = UDim.new(0, 5)
+
+local bossScroll = Instance.new("ScrollingFrame")
+bossScroll.Size = UDim2.new(1, 0, 0, 142)
+bossScroll.Position = UDim2.new(0, 0, 0, 93)
+bossScroll.BackgroundColor3 = Color3.fromRGB(24, 26, 38)
+bossScroll.BorderSizePixel = 0
+bossScroll.ScrollBarThickness = 4
+bossScroll.CanvasSize = UDim2.new(0, 0, 0, #worldBoss.definitions * 27 + 6)
+bossScroll.Parent = bossPage
+Instance.new("UICorner", bossScroll).CornerRadius = UDim.new(0, 7)
+
+local bossListLayout = Instance.new("UIListLayout")
+bossListLayout.Padding = UDim.new(0, 3)
+bossListLayout.Parent = bossScroll
+local bossListPad = Instance.new("UIPadding")
+bossListPad.PaddingTop = UDim.new(0, 4)
+bossListPad.PaddingLeft = UDim.new(0, 4)
+bossListPad.PaddingRight = UDim.new(0, 6)
+bossListPad.Parent = bossScroll
+
+local bossSyncers = {}
+for _, def in ipairs(worldBoss.definitions) do
+    local key = normalize(def.label)
+    local itemBtn = Instance.new("TextButton")
+    itemBtn.Size = UDim2.new(1, 0, 0, 24)
+    itemBtn.Font = Enum.Font.GothamSemibold
+    itemBtn.TextSize = 11
+    itemBtn.TextXAlignment = Enum.TextXAlignment.Left
+    itemBtn.Parent = bossScroll
+    Instance.new("UICorner", itemBtn).CornerRadius = UDim.new(0, 5)
+
+    local function syncBossBtn()
+        local selected = Config.BossTargets[key] == true
+        itemBtn.Text = (selected and "  [x] " or "  [ ] ") .. def.label
+        itemBtn.BackgroundColor3 = selected and Color3.fromRGB(60, 125, 95) or Color3.fromRGB(34, 38, 52)
+        itemBtn.TextColor3 = selected and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(205, 210, 230)
+    end
+    syncBossBtn()
+    bossSyncers[#bossSyncers + 1] = syncBossBtn
+
+    itemBtn.MouseButton1Click:Connect(function()
+        if Config.BossTargets[key] then
+            Config.BossTargets[key] = nil
+        else
+            Config.BossTargets[key] = true
+        end
+        syncBossBtn()
+        saveConfig()
+    end)
+end
+
+allBtn.MouseButton1Click:Connect(function()
+    for _, def in ipairs(worldBoss.definitions) do
+        Config.BossTargets[normalize(def.label)] = true
+    end
+    for _, fn in ipairs(bossSyncers) do
+        fn()
+    end
+    saveConfig()
+end)
+
+clearBtn.MouseButton1Click:Connect(function()
+    table.clear(Config.BossTargets)
+    for _, fn in ipairs(bossSyncers) do
+        fn()
+    end
+    saveConfig()
+end)
+
+local bossStatusLbl = Instance.new("TextLabel")
+bossStatusLbl.Size = UDim2.new(1, 0, 0, 26)
+bossStatusLbl.Position = UDim2.new(0, 0, 1, -26)
+bossStatusLbl.BackgroundColor3 = Color3.fromRGB(24, 26, 38)
+bossStatusLbl.Text = "Status: Off | Kills: 0"
+bossStatusLbl.TextColor3 = Color3.fromRGB(180, 200, 240)
+bossStatusLbl.Font = Enum.Font.Gotham
+bossStatusLbl.TextSize = 11
+bossStatusLbl.TextTruncate = Enum.TextTruncate.AtEnd
+bossStatusLbl.Parent = bossPage
+Instance.new("UICorner", bossStatusLbl).CornerRadius = UDim.new(0, 6)
+
+makeToggle(giftPage, "Auto Farm Gifts (Blue + Red)", 0, function()
+    return Config.AutoGift
+end, function(val)
+    Config.AutoGift = val
+    if val and Config.InstantInteract then
+        giftFarm.patchAllPrompts()
+    end
+end)
+
+makeToggle(giftPage, "Instant Interact (Gifts)", 36, function()
+    return Config.InstantInteract
+end, function(val)
+    Config.InstantInteract = val
+    if val then
+        giftFarm.patchAllPrompts()
+    else
+        giftFarm.restorePrompts()
+    end
+    saveConfig()
+end)
+
+local giftInfoLbl = Instance.new("TextLabel")
+giftInfoLbl.Size = UDim2.new(1, 0, 0, 62)
+giftInfoLbl.Position = UDim2.new(0, 0, 0, 74)
+giftInfoLbl.BackgroundColor3 = Color3.fromRGB(24, 26, 38)
+giftInfoLbl.Text = "Priority:\n1. World Boss (5s wait after kill)\n2. Blue Gift (Boss) -> Red Gift"
+giftInfoLbl.TextColor3 = Color3.fromRGB(190, 200, 225)
+giftInfoLbl.Font = Enum.Font.Gotham
+giftInfoLbl.TextSize = 11
+giftInfoLbl.TextWrapped = true
+giftInfoLbl.Parent = giftPage
+Instance.new("UICorner", giftInfoLbl).CornerRadius = UDim.new(0, 7)
+
+local giftStatusLbl = Instance.new("TextLabel")
+giftStatusLbl.Size = UDim2.new(1, 0, 0, 28)
+giftStatusLbl.Position = UDim2.new(0, 0, 0, 144)
+giftStatusLbl.BackgroundColor3 = Color3.fromRGB(24, 26, 38)
+giftStatusLbl.Text = "Gift: Off | Looted: 0"
+giftStatusLbl.TextColor3 = Color3.fromRGB(255, 205, 210)
+giftStatusLbl.Font = Enum.Font.GothamSemibold
+giftStatusLbl.TextSize = 11
+giftStatusLbl.TextTruncate = Enum.TextTruncate.AtEnd
+giftStatusLbl.Parent = giftPage
+Instance.new("UICorner", giftStatusLbl).CornerRadius = UDim.new(0, 6)
+
+local function makeDraggable(handle, target)
+    local dragging, dragInput, dragStart, startPos, moved
+    track(handle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            moved = false
+            dragInput = input
+            dragStart = input.Position
+            startPos = target.Position
+        end
+    end))
+    track(UserInputService.InputChanged:Connect(function(input)
+        if not dragging then
+            return
+        end
+        if (input == dragInput and input.UserInputType == Enum.UserInputType.Touch) or (dragInput and dragInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement) then
+            local delta = input.Position - dragStart
+            if delta.Magnitude > 6 then
+                moved = true
+            end
+            target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end))
+    track(UserInputService.InputEnded:Connect(function(input)
+        if dragging and (input == dragInput or (dragInput and dragInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseButton1)) then
+            dragging = false
+            dragInput = nil
+        end
+    end))
+    return function()
+        return moved
+    end
+end
+
+makeDraggable(header, mainFrame)
+local miniWasDragged = makeDraggable(miniBtn, miniBtn)
+
+minBtn.MouseButton1Click:Connect(function()
+    mainFrame.Visible = false
+    miniBtn.Visible = true
+end)
+
+miniBtn.MouseButton1Click:Connect(function()
+    if miniWasDragged() then
+        return
+    end
+    miniBtn.Visible = false
+    mainFrame.Visible = true
+end)
+
+task.spawn(function()
+    while isRunning and gui.Parent do
+        bossStatusLbl.Text = string.format("%s | Kills: %d", tostring(worldBoss.status), worldBoss.kills)
+        giftStatusLbl.Text = tostring(giftFarm.status)
+        task.wait(0.25)
+    end
+end)
+
+local function stopAll()
+    isRunning = false
+    Config.AutoBoss = false
+    Config.AutoGift = false
+    Config.InstantInteract = false
+    worldBoss.release(os.clock(), "Stopped", false)
+    dkau.reset()
+    giftFarm.restorePrompts()
+    restoreAutoRotate()
+    for k, conn in pairs(connections) do
+        pcall(function()
+            conn:Disconnect()
+        end)
+        connections[k] = nil
+    end
+    if gui and gui.Parent then
+        pcall(function()
+            gui:Destroy()
+        end)
+    end
+end
+
+closeBtn.MouseButton1Click:Connect(stopAll)
+_G.__SURLiteStop = stopAll
